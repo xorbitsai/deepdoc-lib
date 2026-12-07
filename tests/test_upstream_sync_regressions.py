@@ -248,3 +248,48 @@ def test_tsr_caption_matches_english_patterns():
 
     for text in ["Figure 3: results", "Table 12. stats", "Fig. 4 overview"]:
         assert TableStructureRecognizer.is_caption({"text": text, "layout_type": ""}), text
+
+
+def _fake_chunked_parser(monkeypatch, page_height=100.0):
+    """A RAGFlowPdfParser whose rendering and layout passes are stubbed: each
+    page yields one box whose `top`/`bottom` are cumulative within the loaded
+    window, exactly as `_parse_loaded_window_into_bboxes` returns them."""
+    import numpy as np
+
+    from deepdoc.parser.pdf_parser import RAGFlowPdfParser
+
+    parser = RAGFlowPdfParser.__new__(RAGFlowPdfParser)
+
+    def fake_images(fnm, zoomin=3, page_from=0, page_to=0, callback=None):
+        parser.page_from = page_from
+        parser.page_cum_height = np.cumsum([0.0] + [page_height] * (page_to - page_from))
+
+    def fake_window(zoomin=3, callback=None):
+        return [
+            {
+                "page_number": i + 1,
+                "top": parser.page_cum_height[i] + 10.0,
+                "bottom": parser.page_cum_height[i] + 20.0,
+                "positions": [[i + 1, 0, 1, 10, 20]],
+            }
+            for i in range(len(parser.page_cum_height) - 1)
+        ]
+
+    monkeypatch.setattr(parser, "__images__", fake_images)
+    monkeypatch.setattr(parser, "_parse_loaded_window_into_bboxes", fake_window)
+    monkeypatch.setattr(RAGFlowPdfParser, "total_page_number", staticmethod(lambda fnm, binary=None: 5))
+    return parser
+
+
+def test_pdf_chunk_mode_keeps_top_bottom_cumulative(monkeypatch):
+    monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "10")
+    single = _fake_chunked_parser(monkeypatch).parse_into_bboxes(b"%PDF")
+
+    monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "2")
+    chunked = _fake_chunked_parser(monkeypatch).parse_into_bboxes(b"%PDF")
+
+    assert [b["page_number"] for b in chunked] == [1, 2, 3, 4, 5]
+    assert [b["top"] for b in chunked] == [10.0, 110.0, 210.0, 310.0, 410.0]
+    assert [b["bottom"] for b in chunked] == [20.0, 120.0, 220.0, 320.0, 420.0]
+    assert [b["positions"] for b in chunked] == [[[p, 0, 1, 10, 20]] for p in range(1, 6)]
+    assert chunked == single
