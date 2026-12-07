@@ -1566,12 +1566,17 @@ class RAGFlowPdfParser:
             batch_size,
         )
         all_boxes = []
+        # Each chunk's `top`/`bottom` start from 0 because `__images__` resets
+        # `page_cum_height`; the heights of the earlier chunks are added back so
+        # they stay cumulative over the whole document, as in a single window.
+        height_offset = 0.0
         start = timer()
         for page_from in range(from_page, effective_to_page, batch_size):
             page_to = min(page_from + batch_size, effective_to_page)
             self.__images__(fnm, zoomin, page_from=page_from, page_to=page_to, callback=None)
             chunk_boxes = self._parse_loaded_window_into_bboxes(zoomin)
-            all_boxes.extend(self._to_global_boxes(chunk_boxes))
+            all_boxes.extend(self._to_global_boxes(chunk_boxes, height_offset))
+            height_offset += float(self.page_cum_height[-1])
             if callback:
                 callback((page_to - from_page) / max(1, effective_to_page - from_page), f"Structured: {page_to}/{effective_to_page} pages")
 
@@ -1686,7 +1691,12 @@ class RAGFlowPdfParser:
 
         return re.sub(r"@@([0-9-]+)\t", _replace, text)
 
-    def _to_global_boxes(self, boxes):
+    def _to_global_boxes(self, boxes, height_offset=0.0):
+        if height_offset:
+            for box in boxes:
+                for key in ("top", "bottom"):
+                    if isinstance(box.get(key), (int, float)):
+                        box[key] += height_offset
         if self.page_from <= 0:
             return boxes
 
